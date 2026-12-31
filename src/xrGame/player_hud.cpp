@@ -2299,36 +2299,8 @@ void SHudTurnPivotParams::Load(const shared_str& Section, IKinematics* Model)
 	Read("turn_pivot_wrist_twist", WristTwist);
 	clamp(WristTwist, 0.f, 1.f);
 
-	Read("aim_spring_inertia", AimInertia);
-	Read("aim_spring_damping", AimDamping);
-	Read("aim_spring_rot_inertia", AimRotInertia);
-	Read("aim_spring_rot_damping", AimRotDamping);
-
 	const char* BoneFrom = Source("turn_pivot_bone");
 	Bone = Model->LL_BoneID(BoneFrom ? pSettings->r_string(BoneFrom, "turn_pivot_bone") : "wpn_body");
-}
-
-bool attachable_hud_item::SpringAimOffset(const Fvector& Pos, const Fvector& Rot, Fvector& SavedPos, Fvector& SavedRot)
-{
-	const SHudTurnPivotParams& P = TurnPivotParams;
-	if (P.AimInertia <= 0.f && P.AimRotInertia <= 0.f)
-	{
-		AimPosVelocity.set(0.f, 0.f, 0.f);
-		AimRotVelocity.set(0.f, 0.f, 0.f);
-		return false;
-	}
-
-	const float Dt = Device.fTimeDelta;
-	const auto Follow = [Dt](Fvector& Value, Fvector& Velocity, const Fvector& Goal, float HalfLife, float Damping)
-	{
-		HudTurnSpring::Solve(Value.x, Velocity.x, Goal.x, HalfLife, Damping, Dt);
-		HudTurnSpring::Solve(Value.y, Velocity.y, Goal.y, HalfLife, Damping, Dt);
-		HudTurnSpring::Solve(Value.z, Velocity.z, Goal.z, HalfLife, Damping, Dt);
-	};
-
-	Follow(SavedPos, AimPosVelocity, Pos, P.AimInertia, P.AimDamping);
-	Follow(SavedRot, AimRotVelocity, Rot, P.AimRotInertia, P.AimRotDamping);
-	return true;
 }
 
 void player_hud::UpdateTurnPivot(const attachable_hud_item* Item, const CActor* Actor)

@@ -263,12 +263,6 @@ struct SHudTurnPivotParams
 	// Какую часть скручивания кисти берет на себя предплечье (0..1)
 	float WristTwist = 0.5f;
 
-	// Инерция входа в прицел и выхода из него (0 = выкл.)
-	float AimInertia = 0.f;
-	float AimDamping = 0.7f;
-	float AimRotInertia = 0.f;
-	float AimRotDamping = 0.6f;
-
 	void Load(const shared_str& Section, IKinematics* Model);
 };
 
@@ -306,9 +300,6 @@ struct attachable_hud_item final
 	shared_str						m_visual_name;
 	bool							m_model_combined = false;
 	SHudTurnPivotParams				TurnPivotParams;
-	Fvector							AimPosVelocity = {};
-	Fvector							AimRotVelocity = {};
-	bool SpringAimOffset			(const Fvector& Pos, const Fvector& Rot, Fvector& SavedPos, Fvector& SavedRot);
 
 	//runtime positioning
 	Fmatrix							m_attach_offset;
