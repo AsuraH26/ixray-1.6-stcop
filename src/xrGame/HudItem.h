@@ -389,6 +389,11 @@ protected:
 	float						m_fHudPitchInertia = 0.0f;
 	float						m_fHudRollInertia = 0.0f;
 
+	// Инерция взгляда текущего кадра (нужна для turn_pivot_grip_lag)
+	Fmatrix						m_HudLookPre;
+	Fmatrix						m_HudLook;
+	u32							m_HudLookFrame = u32(-1);
+
 	bool						m_bDisableBore;
 	bool						m_bBlendMovement = false;
 
@@ -425,6 +430,18 @@ public:
 	virtual CPhysicItem* cast_physics_item() { return nullptr; }
 	virtual CWeaponShotgun* cast_weapon_shotgun() { return nullptr; }
 	virtual float GetAimFactor() const { return 0.0f; }
+
+	bool GetHudLookInertia(Fmatrix& Pre, Fmatrix& Look) const
+	{
+		if (m_HudLookFrame != Device.dwFrame)
+		{
+			return false;
+		}
+
+		Pre = m_HudLookPre;
+		Look = m_HudLook;
+		return true;
+	}
 
 protected:
 	DECLARE_SCRIPT_REGISTER_FUNCTION

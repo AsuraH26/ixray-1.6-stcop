@@ -228,6 +228,42 @@ struct hud_item_measures final
 	void load						(const shared_str& sect_name, IKinematics* K, bool combined_model);
 };
 
+struct SHudVectorSpring
+{
+	Fvector Value = {};
+	Fvector Velocity = {};
+};
+
+struct SHudTurnPivot
+{
+	Fvector2 Rate = {};
+	float LiftSpeed = 0.f;
+	SHudVectorSpring Lag;
+	SHudVectorSpring Lift;
+	float Tilt = 0.f;
+	float TiltVelocity = 0.f;
+};
+
+struct SHudTurnPivotParams
+{
+	Fvector Look = {};
+	float Max = 6.f;
+	float Inertia = 0.07f;
+	float Damping = 0.5f;
+	float AimScale = 0.3f;
+	float GripLag = 1.f;
+	float Lift = 0.f;
+	float LiftPos = 0.f;
+	float LiftMax = 0.01f;
+	float LiftInertia = 0.08f;
+	float LiftFall = 1.f;
+	float Tilt = 0.f;
+	float TiltMax = 8.f;
+	u16 Bone = u16(-1);
+
+	void Load(const shared_str& Section, IKinematics* Model);
+};
+
 struct attachable_hud_item final
 {
 	Fobb							m_collision_box;
@@ -244,6 +280,7 @@ struct attachable_hud_item final
 	hud_item_measures				m_measures;
 	shared_str						m_visual_name;
 	bool							m_model_combined = false;
+	SHudTurnPivotParams				TurnPivotParams;
 
 	//runtime positioning
 	Fmatrix							m_attach_offset;
@@ -712,6 +749,8 @@ private:
 	void UpdateHudViewportNear();
 	void PlayBareMotion(MotionID Motion, bool Mix);
 	void			update_inertion		(Fmatrix& trans);
+	void			ApplyTurnPivot		(const Fmatrix& CamTrans);
+	void			UpdateTurnPivot		(const attachable_hud_item* Item, const CActor* Actor);
 	const Fvector&	attach_rot			() const;
 	const Fvector&	attach_pos			() const;
 
@@ -721,6 +760,7 @@ private:
 
 	Fmatrix								m_transform;
 	Fmatrix								m_transformL;
+	SHudTurnPivot						TurnPivot;
 
 	IKinematicsAnimated*				m_model = nullptr;
 	shared_str							BareSprintStart;

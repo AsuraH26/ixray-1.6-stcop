@@ -485,6 +485,10 @@ void CHudItem::UpdateHudAdditonal(Fmatrix& trans)
 	hud_inertia_r.rotateZ(m_fHudRollInertia);
 	hud_inertia.mulA_43(hud_inertia_r);
 
+	m_HudLookPre = trans;
+	m_HudLook = hud_inertia;
+	m_HudLookFrame = Device.dwFrame;
+
 	trans.mulB_43(hud_inertia);
 }
 

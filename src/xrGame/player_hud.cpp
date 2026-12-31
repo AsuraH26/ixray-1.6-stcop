@@ -880,6 +880,7 @@ void attachable_hud_item::load(const shared_str& sect_name)
 
 	m_attach_place_idx = READ_IF_EXISTS(pSettings, r_u16, sect_name, "attach_place_idx", 0);
 	m_measures.load				(sect_name, m_model, m_model_combined);
+	TurnPivotParams.Load		(m_sect_name, m_model);
 
 	if (m_model_combined)
 	{
@@ -2173,12 +2174,238 @@ void player_hud::UpdateBareSprint()
 	BareVisible = BareSprint || Device.dwTimeGlobal < BareTime;
 }
 
+// ---- Инерция поворота оружия вокруг рукоятки (порт 26ef121) ----
+namespace HudTurnSpring
+{
+	// Точное решение пружины, не зависит от FPS
+	static void Solve(float& Value, float& Velocity, float Goal, float HalfLife, float Damping, float Dt)
+	{
+		if (HalfLife <= 0.f)
+		{
+			Value = Goal;
+			Velocity = 0.f;
+			return;
+		}
+
+		if (Dt <= 0.f)
+		{
+			return;
+		}
+
+		const float Omega = 2.f * 0.69314718f / HalfLife;
+		const float Offset = Value - Goal;
+		const float Speed = Velocity;
+		const float Zeta = std::max(Damping, 0.f);
+
+		if (std::abs(Zeta - 1.f) < 1e-3f)
+		{
+			const float Decay = std::exp(-Omega * Dt);
+			const float Slope = Speed + Omega * Offset;
+			Value = Goal + (Offset + Slope * Dt) * Decay;
+			Velocity = (Speed - Omega * Slope * Dt) * Decay;
+		}
+		else if (Zeta < 1.f)
+		{
+			const float Damped = Omega * std::sqrt(1.f - Zeta * Zeta);
+			const float Decay = std::exp(-Zeta * Omega * Dt);
+			const float Cos = std::cos(Damped * Dt);
+			const float Sin = std::sin(Damped * Dt);
+			const float B = (Speed + Zeta * Omega * Offset) / Damped;
+			Value = Goal + Decay * (Offset * Cos + B * Sin);
+			Velocity = Decay * (Speed * Cos - (Offset * Damped + Zeta * Omega * B) * Sin);
+		}
+		else
+		{
+			const float Root = Omega * std::sqrt(Zeta * Zeta - 1.f);
+			const float R1 = -Zeta * Omega + Root;
+			const float R2 = -Zeta * Omega - Root;
+			const float C2 = (Speed - R1 * Offset) / (R2 - R1);
+			const float C1 = Offset - C2;
+			const float E1 = std::exp(R1 * Dt);
+			const float E2 = std::exp(R2 * Dt);
+			Value = Goal + C1 * E1 + C2 * E2;
+			Velocity = C1 * R1 * E1 + C2 * R2 * E2;
+		}
+	}
+
+	static void Solve(SHudVectorSpring& Spring, const Fvector& Goal, float HalfLife, float Damping, float Dt)
+	{
+		Solve(Spring.Value.x, Spring.Velocity.x, Goal.x, HalfLife, Damping, Dt);
+		Solve(Spring.Value.y, Spring.Velocity.y, Goal.y, HalfLife, Damping, Dt);
+		Solve(Spring.Value.z, Spring.Velocity.z, Goal.z, HalfLife, Damping, Dt);
+	}
+}
+
+static float hud_soft_limit(float Value, float Max)
+{
+	return Max > 0.f ? Max * tanhf(Value / Max) : Value;
+}
+
+static float hud_smooth(float Time, float Dt)
+{
+	return Time > 0.f ? 1.f - expf(-Dt / Time) : 1.f;
+}
+
+void SHudTurnPivotParams::Load(const shared_str& Section, IKinematics* Model)
+{
+	// Порядок: hud-секция оружия -> [hud_turn_pivot] -> значение по умолчанию
+	const auto Source = [&Section](const char* Key) -> const char*
+	{
+		if (pSettings->line_exist(Section, Key))
+		{
+			return Section.c_str();
+		}
+
+		if (pSettings->section_exist("hud_turn_pivot") && pSettings->line_exist("hud_turn_pivot", Key))
+		{
+			return "hud_turn_pivot";
+		}
+
+		return nullptr;
+	};
+
+	const auto Read = [&Source](const char* Key, float& Value)
+	{
+		if (const char* From = Source(Key))
+		{
+			Value = pSettings->r_float(From, Key);
+		}
+	};
+
+	*this = {};
+
+	if (const char* From = Source("turn_pivot_look"))
+	{
+		Look = pSettings->r_fvector3(From, "turn_pivot_look");
+	}
+
+	Read("turn_pivot_max", Max);
+	Read("turn_pivot_inertia", Inertia);
+	Read("turn_pivot_damping", Damping);
+	Read("aim_turn_pivot_scale", AimScale);
+	Read("turn_pivot_grip_lag", GripLag);
+	Read("turn_pivot_lift", Lift);
+	Read("turn_pivot_lift_pos", LiftPos);
+	Read("turn_pivot_lift_max", LiftMax);
+	Read("turn_pivot_lift_inertia", LiftInertia);
+	Read("turn_pivot_lift_fall", LiftFall);
+	Read("turn_tilt", Tilt);
+	Read("turn_tilt_max", TiltMax);
+	clamp(GripLag, 0.f, 1.f);
+
+	const char* BoneFrom = Source("turn_pivot_bone");
+	Bone = Model->LL_BoneID(BoneFrom ? pSettings->r_string(BoneFrom, "turn_pivot_bone") : "wpn_body");
+}
+
+void player_hud::UpdateTurnPivot(const attachable_hud_item* Item, const CActor* Actor)
+{
+	const SHudTurnPivotParams& P = Item->TurnPivotParams;
+	SHudTurnPivot& T = TurnPivot;
+	const float Dt = Device.fTimeDelta;
+	const float Aim = lerp(1.f, P.AimScale, Item->m_parent_hud_item->GetAimFactor());
+
+	const float RateSmooth = hud_smooth(P.Inertia * 0.5f, Dt);
+	T.Rate.x += (std::clamp(Actor->fFPCamYawMagnitude, -PI_MUL_2, PI_MUL_2) - T.Rate.x) * RateSmooth;
+	T.Rate.y += (std::clamp(Actor->fFPCamPitchMagnitude, -PI_MUL_2, PI_MUL_2) - T.Rate.y) * RateSmooth;
+	const float Yaw = T.Rate.x * Aim;
+	const float Pitch = T.Rate.y * Aim;
+
+	Fvector LagTarget;
+	LagTarget.set(deg2rad(hud_soft_limit(-Yaw * P.Look.y, P.Max)), deg2rad(hud_soft_limit(-Pitch * P.Look.x, P.Max)), deg2rad(hud_soft_limit(Yaw * P.Look.z, P.Max)));
+	HudTurnSpring::Solve(T.Lag, LagTarget, P.Inertia, P.Damping, Dt);
+	HudTurnSpring::Solve(T.Tilt, T.TiltVelocity, deg2rad(hud_soft_limit(-Yaw * P.Tilt, P.TiltMax)), P.Inertia, 1.f, Dt);
+
+	const float Speed = std::abs(Yaw);
+	const float Envelope = Speed > T.LiftSpeed ? P.LiftInertia : P.LiftInertia * std::max(P.LiftFall, 1.f);
+	T.LiftSpeed += (Speed - T.LiftSpeed) * hud_smooth(Envelope, Dt);
+
+	Fvector LiftTarget;
+	LiftTarget.set(deg2rad(hud_soft_limit(T.LiftSpeed * P.Lift, P.Max)), hud_soft_limit(T.LiftSpeed * P.LiftPos, P.LiftMax), 0.f);
+	HudTurnSpring::Solve(T.Lift, LiftTarget, P.LiftInertia, 1.f, Dt);
+}
+
+void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
+{
+	attachable_hud_item* Item = m_attached_items[0];
+	const CActor* Actor = Level().CurrentControlEntity() != nullptr ? Level().CurrentControlEntity()->cast_actor() : nullptr;
+
+	// Модели "руки + оружие" одним визуалом не поддерживаются
+	if (Item == nullptr || Actor == nullptr || m_model == nullptr || Item->m_model_combined)
+	{
+		TurnPivot = {};
+		return;
+	}
+
+	UpdateTurnPivot(Item, Actor);
+	const SHudTurnPivotParams& P = Item->TurnPivotParams;
+	const SHudTurnPivot& T = TurnPivot;
+
+	const Fmatrix ModelToCam = Fmatrix().mul_43(Fmatrix().invert(CamTrans), m_transform);
+	const Fmatrix CamToModel = Fmatrix().invert(ModelToCam);
+
+	// Точка рукоятки в пространстве модели рук
+	Fvector Pivot = { 0.f, 0.f, 0.f };
+	const Fmatrix Ancor = m_model->dcast_PKinematics()->LL_GetTransform(m_ancors[Item->m_attach_place_idx]);
+	if (P.Bone != BI_NONE)
+	{
+		Fvector Ypr = Item->m_measures.m_item_attach[1];
+		Ypr.mul(PI / 180.f);
+		Fmatrix Offset;
+		Offset.setHPB(Ypr.x, Ypr.y, Ypr.z);
+		Offset.translate_over(Item->m_measures.m_item_attach[0]);
+
+		Pivot = Item->m_model->LL_GetTransform(P.Bone).c;
+		Offset.transform_tiny(Pivot);
+		Ancor.transform_tiny(Pivot);
+	}
+	else
+	{
+		Pivot = Ancor.c;
+	}
+
+	// Убираем у рукоятки часть обычной инерции HUD
+	Fvector Shift = { 0.f, 0.f, 0.f };
+	Fmatrix LookPre, Look;
+	if (P.GripLag < 1.f && Item->m_parent_hud_item->GetHudLookInertia(LookPre, Look))
+	{
+		Fvector World;
+		m_transform.transform_tiny(World, Pivot);
+		Fvector Settled = World;
+		Fmatrix().mul_43(Fmatrix().mul_43(LookPre, Fmatrix().invert(Look)), Fmatrix().invert(LookPre)).transform_tiny(Settled);
+		Fmatrix().invert(m_transform).transform_dir(Shift, Fvector().sub(Settled, World));
+		Shift.mul(1.f - P.GripLag);
+	}
+
+	Fvector Up;
+	CamToModel.transform_dir(Up, Fvector().set(0.f, T.Lift.Value.y, 0.f));
+	Shift.add(Up);
+	Pivot.add(Shift);
+
+	const Fmatrix CamRotation = Fmatrix().setHPB(T.Lag.Value.x, T.Lag.Value.y + T.Lift.Value.x, T.Lag.Value.z + T.Tilt);
+	Fmatrix Rotation = Fmatrix().mul_43(Fmatrix().mul_43(CamToModel, CamRotation), ModelToCam);
+	Fvector Rotated;
+	Rotation.transform_dir(Rotated, Pivot);
+	Rotation.c.sub(Pivot, Rotated);
+
+	const Fmatrix Translation = Fmatrix().translate(Shift);
+	m_transform.mulB_43(Rotation);
+	m_transform.mulB_43(Translation);
+
+	// Левая рука держится за оружие, только если в ней нет детектора или устройства
+	if (m_attached_items[1] == nullptr)
+	{
+		m_transformL.mulB_43(Rotation);
+		m_transformL.mulB_43(Translation);
+	}
+}
+
 void player_hud::update(const Fmatrix& cam_trans)
 {
 	if(!m_attached_items[0] && !m_attached_items[1] && !m_animator_item && !BareVisible)
 	{
 		m_transform.set(cam_trans);
 		m_transformL.set(cam_trans);
+		TurnPivot = {};
 		return;
 	}
 
@@ -2323,6 +2550,9 @@ void player_hud::update(const Fmatrix& cam_trans)
 		m_model->dcast_PKinematics()->CalculateBones_Invalidate();
 		m_model->dcast_PKinematics()->CalculateBones(true);
 	}
+
+	// После расчета костей рук и до позиционирования оружия и часов
+	ApplyTurnPivot(cam_trans);
 
 	{
 		if (m_watches_bone != BI_NONE)
