@@ -1819,6 +1819,10 @@ void player_hud::load(const shared_str& player_hud_sect)
 
 	if (m_model)
 	{
+		IKinematics* Hands = m_model->dcast_PKinematics();
+		TurnRightArm.Load(Hands, "r_upperarm", "r_forearm", "r_hand");
+		TurnLeftArm.Load(Hands, "l_upperarm", "l_forearm", "l_hand");
+
 		u16 l_arm = m_model->dcast_PKinematics()->LL_BoneID("l_clavicle");
 		if (l_arm != BI_NONE)
 		{
@@ -2292,6 +2296,8 @@ void SHudTurnPivotParams::Load(const shared_str& Section, IKinematics* Model)
 	Read("turn_tilt", Tilt);
 	Read("turn_tilt_max", TiltMax);
 	clamp(GripLag, 0.f, 1.f);
+	Read("turn_pivot_wrist_twist", WristTwist);
+	clamp(WristTwist, 0.f, 1.f);
 
 	Read("aim_spring_inertia", AimInertia);
 	Read("aim_spring_damping", AimDamping);
@@ -2352,6 +2358,210 @@ void player_hud::UpdateTurnPivot(const attachable_hud_item* Item, const CActor* 
 	HudTurnSpring::Solve(T.Lift, LiftTarget, P.LiftInertia, 1.f, Dt);
 }
 
+// ---- Двухкостный IK: плечевой сустав на месте, локоть подстраивается под кисть ----
+void SHudArmIk::Load(IKinematics* Model, const char* Upper, const char* Fore, const char* Hand)
+{
+	const char* Names[3] = { Upper, Fore, Hand };
+	for (int i = 0; i < 3; ++i)
+	{
+		Goals[i].Active = false;
+		Bones[i] = Model->LL_BoneID(Names[i]);
+		if (Bones[i] != BI_NONE)
+		{
+			Model->LL_GetBoneInstance(Bones[i]).set_callback(bctCustom, [](CBoneInstance* B)
+			{
+				const SHudBoneGoal* Goal = static_cast<const SHudBoneGoal*>(B->callback_param());
+				if (Goal->Active)
+				{
+					B->mTransform = Goal->Matrix;
+				}
+			}, &Goals[i]);
+		}
+	}
+}
+
+void SHudArmIk::Disable()
+{
+	for (SHudBoneGoal& Goal : Goals)
+	{
+		Goal.Active = false;
+	}
+}
+
+// Базис: i вдоль кости, j по нормали плоскости сгиба
+static Fmatrix hud_bone_basis(const Fvector& Direction, const Fvector& Normal)
+{
+	Fmatrix Result;
+	Result.identity();
+	Result.i.normalize_safe(Direction);
+	Result.k.crossproduct(Result.i, Normal);
+	Result.k.normalize_safe();
+	Result.j.crossproduct(Result.k, Result.i);
+	return Result;
+}
+
+// Поворот кости вокруг ее старого начала с переносом в новое
+static Fmatrix hud_move_bone(const Fmatrix& Bone, const Fmatrix& Rotation, const Fvector& From, const Fvector& To)
+{
+	Fmatrix Transform = Rotation;
+	Fvector Rotated;
+	Transform.transform_dir(Rotated, From);
+	Transform.c.sub(To, Rotated);
+	return Fmatrix().mul_43(Transform, Bone);
+}
+
+// Вызывать после расчета костей с выключенным IK
+// Угол поворота вокруг Axis от From к To (векторы проецируются на плоскость оси)
+static float hud_angle_around(const Fvector& Axis, Fvector From, Fvector To)
+{
+	From.mad(Axis, -From.dotproduct(Axis));
+	To.mad(Axis, -To.dotproduct(Axis));
+	if (From.magnitude() < EPS_L || To.magnitude() < EPS_L)
+	{
+		return 0.f;
+	}
+
+	From.normalize_safe();
+	To.normalize_safe();
+	Fvector Cross;
+	Cross.crossproduct(From, To);
+	return std::atan2(Cross.dotproduct(Axis), From.dotproduct(To));
+}
+
+// Поворот вектора вокруг перпендикулярной ему оси
+static Fvector hud_turn_around(const Fvector& Axis, const Fvector& Vector, float Angle)
+{
+	Fvector Side;
+	Side.crossproduct(Axis, Vector);
+	Fvector Result = Vector;
+	Result.mul(std::cos(Angle));
+	Result.mad(Side, std::sin(Angle));
+	return Result;
+}
+
+void SHudArmIk::Solve(IKinematics* Model, const Fmatrix& Delta, float TwistShare)
+{
+	if (Bones[2] == BI_NONE)
+	{
+		return;
+	}
+
+	const Fmatrix Hand = Model->LL_GetTransform(Bones[2]);
+	Fmatrix HandGoal = Fmatrix().mul_43(Delta, Hand);
+
+	// Без костей плеча и предплечья двигается только кисть
+	if (Bones[0] == BI_NONE || Bones[1] == BI_NONE)
+	{
+		Goals[2].Matrix = HandGoal;
+		Goals[2].Active = true;
+		return;
+	}
+
+	const Fmatrix Upper = Model->LL_GetTransform(Bones[0]);
+	const Fmatrix Fore = Model->LL_GetTransform(Bones[1]);
+	const Fvector S = Upper.c, E = Fore.c, H = Hand.c;
+
+	const float UpperLength = S.distance_to(E);
+	const float ForeLength = E.distance_to(H);
+	const float ReachOld = S.distance_to(H);
+	const float ReachNew = S.distance_to(HandGoal.c);
+	if (UpperLength < EPS_L || ForeLength < EPS_L || ReachOld < EPS_L || ReachNew < EPS_L)
+	{
+		return;
+	}
+
+	Fvector DirOld, DirNew;
+	DirOld.sub(H, S).div(ReachOld);
+	DirNew.sub(HandGoal.c, S).div(ReachNew);
+
+	// Направление локтя берется из анимации
+	Fvector Elbow;
+	Elbow.sub(E, S);
+	Elbow.mad(DirOld, -Elbow.dotproduct(DirOld));
+	if (Elbow.magnitude() < EPS_L)
+	{
+		Elbow.set(0.f, -1.f, 0.f);
+		Elbow.mad(DirOld, -Elbow.dotproduct(DirOld));
+	}
+	Elbow.normalize_safe();
+
+	Fvector Bend = Elbow;
+	Bend.mad(DirNew, -Bend.dotproduct(DirNew));
+	Bend.normalize_safe();
+
+	// Локоть тянется за кистью, чтобы запястье меньше ломалось.
+	// Разворот ограничен: у почти прямой руки плечо иначе могло бы крутиться рывками
+	Fvector RigidElbow = E;
+	Delta.transform_tiny(RigidElbow);
+	const float Swivel = std::clamp(hud_angle_around(DirNew, Bend, Fvector().sub(RigidElbow, S)), -deg2rad(25.f), deg2rad(25.f));
+	Bend = hud_turn_around(DirNew, Bend, Swivel);
+
+	// Рука не растягивается дальше своей длины
+	const float MinReach = std::min(std::abs(UpperLength - ForeLength) + EPS_L, ReachOld);
+	const float MaxReach = std::max(UpperLength + ForeLength - EPS_L, ReachOld);
+	const float Reach = std::clamp(ReachNew, MinReach, MaxReach);
+
+	const float Cos = std::clamp((UpperLength * UpperLength + Reach * Reach - ForeLength * ForeLength) / (2.f * UpperLength * Reach), -1.f, 1.f);
+	const float Sin = std::sqrt(1.f - Cos * Cos);
+
+	Fvector ElbowNew = S;
+	ElbowNew.mad(DirNew, UpperLength * Cos);
+	ElbowNew.mad(Bend, UpperLength * Sin);
+	Fvector HandNew = S;
+	HandNew.mad(DirNew, Reach);
+
+	Fvector NormalOld, NormalNew;
+	NormalOld.crossproduct(DirOld, Elbow);
+	NormalNew.crossproduct(DirNew, Bend);
+
+	const Fmatrix UpperRotation = Fmatrix().mul_43(hud_bone_basis(Fvector().sub(ElbowNew, S), NormalNew), Fmatrix().invert(hud_bone_basis(Fvector().sub(E, S), NormalOld)));
+	const Fmatrix ForeRotation = Fmatrix().mul_43(hud_bone_basis(Fvector().sub(HandNew, ElbowNew), NormalNew), Fmatrix().invert(hud_bone_basis(Fvector().sub(H, E), NormalOld)));
+
+	Goals[0].Matrix = hud_move_bone(Upper, UpperRotation, S, S);
+	Goals[1].Matrix = hud_move_bone(Fore, ForeRotation, E, ElbowNew);
+	HandGoal.c = HandNew;
+	Goals[2].Matrix = HandGoal;
+
+	// Часть скручивания кисти переносится на предплечье, кисть остается на месте
+	Fvector ForeAxis;
+	ForeAxis.sub(HandNew, ElbowNew).normalize_safe();
+
+	// Ось кисти, самая перпендикулярная предплечью
+	Fvector Side = Hand.i;
+	if (std::abs(Hand.j.dotproduct(Fvector().sub(H, E).normalize_safe())) < std::abs(Side.dotproduct(Fvector().sub(H, E).normalize_safe())))
+	{
+		Side = Hand.j;
+	}
+
+	Fvector Followed, Wanted;
+	ForeRotation.transform_dir(Followed, Side);
+	Fmatrix HandTurn = Fmatrix().mul_43(HandGoal, Fmatrix().invert(Hand));
+	HandTurn.transform_dir(Wanted, Side);
+
+	const float Twist = hud_angle_around(ForeAxis, Followed, Wanted) * TwistShare;
+	Fvector Normal = NormalNew;
+	Normal.mad(ForeAxis, -Normal.dotproduct(ForeAxis));
+	Normal.normalize_safe();
+
+	const Fmatrix TwistRotation = Fmatrix().mul_43(hud_bone_basis(ForeAxis, hud_turn_around(ForeAxis, Normal, Twist)), Fmatrix().invert(hud_bone_basis(ForeAxis, Normal)));
+	Goals[1].Matrix = hud_move_bone(Goals[1].Matrix, TwistRotation, ElbowNew, ElbowNew);
+
+	for (SHudBoneGoal& Goal : Goals)
+	{
+		Goal.Active = true;
+	}
+}
+
+void player_hud::ResetTurnPivot()
+{
+	TurnPivot = {};
+	TurnRightDelta.identity();
+	TurnLeftDelta.identity();
+	TurnExtraSlot = u16(-1);
+	TurnRightArm.Disable();
+	TurnLeftArm.Disable();
+}
+
 void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 {
 	attachable_hud_item* Item = m_attached_items[0];
@@ -2360,7 +2570,7 @@ void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 	// Модели "руки + оружие" одним визуалом не поддерживаются
 	if (Item == nullptr || Actor == nullptr || m_model == nullptr || Item->m_model_combined)
 	{
-		TurnPivot = {};
+		ResetTurnPivot();
 		return;
 	}
 
@@ -2373,7 +2583,23 @@ void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 
 	// Точка рукоятки в пространстве модели рук
 	Fvector Pivot = { 0.f, 0.f, 0.f };
-	const Fmatrix Ancor = m_model->dcast_PKinematics()->LL_GetTransform(m_ancors[Item->m_attach_place_idx]);
+	IKinematics* Hands = m_model->dcast_PKinematics();
+	const u16 AncorBone = m_ancors[Item->m_attach_place_idx];
+
+	// Является ли кость крепления оружия дочерней для правой кисти
+	const u16 RightHand = Hands->LL_BoneID("r_hand");
+	bool FollowsHand = false;
+	for (u16 Bone = AncorBone; RightHand != BI_NONE && Bone != BI_NONE; Bone = Hands->LL_GetData(Bone).GetParentID())
+	{
+		if (Bone == RightHand)
+		{
+			FollowsHand = true;
+			break;
+		}
+	}
+
+	const Fmatrix Ancor = Hands->LL_GetTransform(AncorBone);
+
 	if (P.Bone != BI_NONE)
 	{
 		Fvector Ypr = Item->m_measures.m_item_attach[1];
@@ -2415,16 +2641,30 @@ void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 	Rotation.transform_dir(Rotated, Pivot);
 	Rotation.c.sub(Pivot, Rotated);
 
+	// Смещаются кисти, локти подстраиваются через IK, плечи на месте
 	const Fmatrix Translation = Fmatrix().translate(Shift);
-	m_transform.mulB_43(Rotation);
-	m_transform.mulB_43(Translation);
+	TurnRightDelta.mul_43(Rotation, Translation);
+	TurnExtraSlot = FollowsHand ? u16(-1) : Item->m_attach_place_idx;
 
-	// Левая рука держится за оружие, только если в ней нет детектора или устройства
+	// Левая кисть держится за оружие, только если в ней нет детектора или устройства
 	if (m_attached_items[1] == nullptr)
 	{
-		m_transformL.mulB_43(Rotation);
-		m_transformL.mulB_43(Translation);
+		TurnLeftDelta = TurnRightDelta;
 	}
+	else
+	{
+		TurnLeftDelta.identity();
+	}
+
+	TurnRightArm.Solve(Hands, TurnRightDelta, P.WristTwist);
+	if (m_attached_items[1] == nullptr)
+	{
+		TurnLeftArm.Solve(Hands, TurnLeftDelta, P.WristTwist);
+	}
+
+	// Второй расчет костей уже с IK
+	Hands->CalculateBones_Invalidate();
+	Hands->CalculateBones(true);
 }
 
 void player_hud::update(const Fmatrix& cam_trans)
@@ -2433,7 +2673,7 @@ void player_hud::update(const Fmatrix& cam_trans)
 	{
 		m_transform.set(cam_trans);
 		m_transformL.set(cam_trans);
-		TurnPivot = {};
+		ResetTurnPivot();
 		return;
 	}
 
@@ -2572,6 +2812,10 @@ void player_hud::update(const Fmatrix& cam_trans)
 		}
 	}
 
+	// Первый расчет костей идет по чистой анимации
+	TurnRightArm.Disable();
+	TurnLeftArm.Disable();
+
 	if ((m_model && (m_attached_items[0] && !m_attached_items[0]->m_model_combined || m_attached_items[1])) || (m_animator_item && m_animator_item->IsPlaying) || BareVisible)
 	{
 		m_model->UpdateTracks();
@@ -2579,7 +2823,6 @@ void player_hud::update(const Fmatrix& cam_trans)
 		m_model->dcast_PKinematics()->CalculateBones(true);
 	}
 
-	// После расчета костей рук и до позиционирования оружия и часов
 	ApplyTurnPivot(cam_trans);
 
 	{
@@ -2936,6 +3179,10 @@ void player_hud::calc_transform(u16 attach_slot_idx, const Fmatrix& offset, Fmat
 	if (m_model && !forceLegacyTransform)
 	{
 		Fmatrix ancor_m = m_model->dcast_PKinematics()->LL_GetTransform(m_ancors[attach_slot_idx]);
+		if (attach_slot_idx == TurnExtraSlot)
+		{
+			ancor_m.mulA_43(TurnRightDelta);
+		}
 		result.mul_43(m_transform, ancor_m);
 	}
 	else

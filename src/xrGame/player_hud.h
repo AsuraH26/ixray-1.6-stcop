@@ -260,6 +260,8 @@ struct SHudTurnPivotParams
 	float Tilt = 0.f;
 	float TiltMax = 8.f;
 	u16 Bone = u16(-1);
+	// Какую часть скручивания кисти берет на себя предплечье (0..1)
+	float WristTwist = 0.5f;
 
 	// Инерция входа в прицел и выхода из него (0 = выкл.)
 	float AimInertia = 0.f;
@@ -268,6 +270,23 @@ struct SHudTurnPivotParams
 	float AimRotDamping = 0.6f;
 
 	void Load(const shared_str& Section, IKinematics* Model);
+};
+
+// Заданное IK положение кости в пространстве модели рук
+struct SHudBoneGoal
+{
+	Fmatrix Matrix = Fidentity;
+	bool Active = false;
+};
+
+struct SHudArmIk
+{
+	u16 Bones[3] = { u16(-1), u16(-1), u16(-1) }; // плечо, предплечье, кисть
+	SHudBoneGoal Goals[3];
+
+	void Load(IKinematics* Model, const char* Upper, const char* Fore, const char* Hand);
+	void Disable();
+	void Solve(IKinematics* Model, const Fmatrix& Delta, float TwistShare);
 };
 
 struct attachable_hud_item final
@@ -770,6 +789,13 @@ private:
 	Fmatrix								m_transform;
 	Fmatrix								m_transformL;
 	SHudTurnPivot						TurnPivot;
+	// Смещение кистей в пространстве модели рук
+	Fmatrix								TurnRightDelta = Fidentity;
+	Fmatrix								TurnLeftDelta = Fidentity;
+	u16									TurnExtraSlot = u16(-1);
+	SHudArmIk							TurnRightArm;
+	SHudArmIk							TurnLeftArm;
+	void								ResetTurnPivot		();
 
 	IKinematicsAnimated*				m_model = nullptr;
 	shared_str							BareSprintStart;
