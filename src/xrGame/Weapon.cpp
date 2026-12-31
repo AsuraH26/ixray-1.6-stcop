@@ -3872,22 +3872,28 @@ void CWeapon::UpdateHudAdditonal(Fmatrix& trans)
 
 	static constexpr float SPEED_FACTOR = 3.0f;
 
-	if (curr_offs.similar(saved_offs, EPS))
-	{
-		saved_offs.set(curr_offs);
-	}
-	else
-	{
-		saved_offs.add(Fvector().sub(curr_offs, saved_offs).mul(factor * SPEED_FACTOR));
-	}
+	// Пружина только для прицела: опущенное оружие и упор в стену идут как раньше
+	const bool UseSpring = idx != EHudOffsetType::eSafemode && idx != EHudOffsetType::eCollision && m_fSafeModeRotationFactor <= 0.0f;
 
-	if (curr_rot.similar(saved_rot, EPS))
+	if (!UseSpring || !hi->SpringAimOffset(curr_offs, curr_rot, saved_offs, saved_rot))
 	{
-		saved_rot.set(curr_rot);
-	}
-	else
-	{
-		saved_rot.add(Fvector().sub(curr_rot, saved_rot).mul(factor * SPEED_FACTOR));
+		if (curr_offs.similar(saved_offs, EPS))
+		{
+			saved_offs.set(curr_offs);
+		}
+		else
+		{
+			saved_offs.add(Fvector().sub(curr_offs, saved_offs).mul(factor * SPEED_FACTOR));
+		}
+
+		if (curr_rot.similar(saved_rot, EPS))
+		{
+			saved_rot.set(curr_rot);
+		}
+		else
+		{
+			saved_rot.add(Fvector().sub(curr_rot, saved_rot).mul(factor * SPEED_FACTOR));
+		}
 	}
 
 	Fmatrix	hud_rotation;
