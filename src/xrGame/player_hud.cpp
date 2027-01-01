@@ -3,6 +3,8 @@
 #include "HudItem.h"
 #include "HudItemAnimator.h"
 #include "Actor.h"
+#include "CharacterPhysicsSupport.h"
+#include "PHMovementControl.h"
 #include "physic_item.h"
 #include "ActorEffector.h"
 #include "../xrEngine/IGame_Persistent.h"
@@ -2299,6 +2301,39 @@ void SHudTurnPivotParams::Load(const shared_str& Section, IKinematics* Model)
 	Read("turn_pivot_wrist_twist", WristTwist);
 	clamp(WristTwist, 0.f, 1.f);
 
+	const auto ReadBool = [&Source](const char* Key, bool& Value)
+	{
+		if (const char* From = Source(Key))
+		{
+			Value = !!pSettings->r_bool(From, Key);
+		}
+	};
+
+	ReadBool("move_inertia", Move);
+	ReadBool("move_inertia_replace_anim", MoveReplaceAnim);
+	Read("move_inertia_walk", MoveWalk);
+	Read("move_inertia_run", MoveRun);
+	Read("move_inertia_crouch", MoveCrouch);
+	Read("move_inertia_aim", MoveAim);
+	Read("move_inertia_time", MoveInertia);
+	Read("move_inertia_damping", MoveDamping);
+	Read("move_inertia_pos", MovePos);
+	Read("move_inertia_pitch", MovePitch);
+	Read("move_inertia_roll", MoveRoll);
+	Read("move_inertia_max", MoveMax);
+	Read("move_inertia_rot_time", MoveRotInertia);
+	Read("move_inertia_rot_damping", MoveRotDamping);
+	Read("move_bob_delay", BobDelay);
+	Read("move_bob_rot_delay", BobRotDelay);
+	Read("move_bob_pitch", BobPitch);
+	Read("move_bob_uneven", BobUneven);
+	Read("move_bob_side", BobSide);
+	Read("move_bob_up", BobUp);
+	Read("move_bob_yaw", BobYaw);
+	Read("move_bob_roll", BobRoll);
+	Read("move_run_lower", RunLower);
+	Read("move_run_pitch", RunPitch);
+
 	const char* BoneFrom = Source("turn_pivot_bone");
 	Bone = Model->LL_BoneID(BoneFrom ? pSettings->r_string(BoneFrom, "turn_pivot_bone") : "wpn_body");
 }
@@ -2328,6 +2363,94 @@ void player_hud::UpdateTurnPivot(const attachable_hud_item* Item, const CActor* 
 	Fvector LiftTarget;
 	LiftTarget.set(deg2rad(hud_soft_limit(T.LiftSpeed * P.Lift, P.Max)), hud_soft_limit(T.LiftSpeed * P.LiftPos, P.LiftMax), 0.f);
 	HudTurnSpring::Solve(T.Lift, LiftTarget, P.LiftInertia, 1.f, Dt);
+}
+
+// ---- Инерция ходьбы и бега (спринт остается на своих анимациях) ----
+void player_hud::UpdateMoveInertia(const attachable_hud_item* Item, const CActor* Actor, const Fmatrix& CamTrans)
+{
+	const SHudTurnPivotParams& P = Item->TurnPivotParams;
+	SHudTurnPivot& T = TurnPivot;
+	const float Dt = Device.fTimeDelta;
+
+	const u32 State = Actor->GetMovementState(ACTOR_DEFS::EMovementStates::eReal);
+	const bool Grounded = (State & (ACTOR_DEFS::mcJump | ACTOR_DEFS::mcFall | ACTOR_DEFS::mcClimb)) == 0;
+	const bool Sprint = (State & ACTOR_DEFS::mcSprint) != 0;
+	const bool Walk = (State & ACTOR_DEFS::mcAccel) != 0;
+	const bool Crouch = (State & ACTOR_DEFS::mcCrouch) != 0;
+
+	// Горизонтальная скорость: x - вбок, z - вперед
+	const Fvector World = const_cast<CActor*>(Actor)->character_physics_support()->movement()->GetVelocity();
+	Fvector Forward = CamTrans.k, Right = CamTrans.i;
+	Forward.y = 0.f;
+	Right.y = 0.f;
+	Forward.normalize_safe();
+	Right.normalize_safe();
+
+	Fvector Velocity;
+	Velocity.set(World.dotproduct(Right), 0.f, World.dotproduct(Forward));
+	const float Speed = Velocity.magnitude();
+	const bool Moving = Grounded && (State & ACTOR_DEFS::mcAnyMove) != 0 && Speed > 0.3f;
+
+	if (!T.MoveStarted)
+	{
+		T.MoveStarted = true;
+		T.MoveFast = Velocity;
+		T.MoveSlow = Velocity;
+	}
+
+	// Разница быстрого и медленного сглаживания - это старт, остановка и смена направления
+	T.MoveFast.lerp(T.MoveFast, Velocity, hud_smooth(0.05f, Dt));
+	T.MoveSlow.lerp(T.MoveSlow, Velocity, hud_smooth(0.25f, Dt));
+	const Fvector Change = Fvector().sub(T.MoveFast, T.MoveSlow);
+
+	float Gait = 0.f;
+	if (P.Move && !Sprint)
+	{
+		Gait = (Walk ? P.MoveWalk : P.MoveRun) * (Crouch ? P.MoveCrouch : 1.f) * lerp(1.f, P.MoveAim, Item->m_parent_hud_item->GetAimFactor());
+	}
+
+	const float Blend = hud_smooth(0.12f, Dt);
+	T.MoveWeight += (Gait - T.MoveWeight) * Blend;
+	T.StepWeight += ((Moving ? 1.f : 0.f) - T.StepWeight) * Blend;
+	T.RunWeight += ((Moving && !Walk && !Crouch ? 1.f : 0.f) - T.RunWeight) * Blend;
+
+	Fvector Pos;
+	Pos.set(-hud_soft_limit(Change.x * P.MovePos, P.MoveMax),
+		-T.RunWeight * P.RunLower,
+		-hud_soft_limit(Change.z * P.MovePos, P.MoveMax));
+	Pos.mul(T.MoveWeight);
+
+	// x - рыскание, y - кивок, z - крен (градусы)
+	Fvector Rot;
+	Rot.set(0.f,
+		hud_soft_limit(Change.z * P.MovePitch, 6.f) + T.RunWeight * P.RunPitch,
+		-hud_soft_limit(T.MoveFast.x * P.MoveRoll, 8.f));
+	Rot.mul(T.MoveWeight * PI / 180.f);
+
+	HudTurnSpring::Solve(T.MovePos, Pos, P.MoveInertia, P.MoveDamping, Dt);
+	HudTurnSpring::Solve(T.MoveRot, Rot, P.MoveRotInertia, P.MoveRotDamping, Dt);
+
+	// Шаги в такт качанию камеры. Добавляются мимо пружин, чтобы те их не сглаживали
+	float Phase = 0.f, Frequency = 0.f, CameraWeight = 0.f;
+	Actor->GetBobbingPhase(Phase, Frequency, CameraWeight);
+	const float Step = CameraWeight * T.StepWeight * T.MoveWeight;
+
+	// Камера поднимается как |sin|: острый низ в момент шага и плавный верх
+	constexpr float MeanUp = 2.f / PI;
+	const float PosPhase = Phase - Frequency * P.BobDelay;
+	const float RotPhase = PosPhase - Frequency * P.BobRotDelay;
+	// Левый и правый шаг чуть разные
+	const float Uneven = 1.f + P.BobUneven * std::cos(PosPhase);
+
+	T.BobPos.set(std::cos(PosPhase) * P.BobSide,
+		(std::abs(std::sin(PosPhase)) - MeanUp) * P.BobUp * Uneven,
+		0.f);
+	T.BobPos.mul(Step);
+
+	T.BobRot.set(std::cos(RotPhase) * P.BobYaw,
+		(std::abs(std::sin(RotPhase)) - MeanUp) * P.BobPitch * Uneven,
+		std::cos(RotPhase) * P.BobRoll);
+	T.BobRot.mul(Step * PI / 180.f);
 }
 
 // ---- Двухкостный IK: плечевой сустав на месте, локоть подстраивается под кисть ----
@@ -2547,6 +2670,7 @@ void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 	}
 
 	UpdateTurnPivot(Item, Actor);
+	UpdateMoveInertia(Item, Actor, CamTrans);
 	const SHudTurnPivotParams& P = Item->TurnPivotParams;
 	const SHudTurnPivot& T = TurnPivot;
 
@@ -2605,9 +2729,14 @@ void player_hud::ApplyTurnPivot(const Fmatrix& CamTrans)
 	Fvector Up;
 	CamToModel.transform_dir(Up, Fvector().set(0.f, T.Lift.Value.y, 0.f));
 	Shift.add(Up);
+	Fvector Move;
+	CamToModel.transform_dir(Move, Fvector().add(T.MovePos.Value, T.BobPos));
+	Shift.add(Move);
 	Pivot.add(Shift);
 
-	const Fmatrix CamRotation = Fmatrix().setHPB(T.Lag.Value.x, T.Lag.Value.y + T.Lift.Value.x, T.Lag.Value.z + T.Tilt);
+	const Fmatrix CamRotation = Fmatrix().setHPB(T.Lag.Value.x + T.MoveRot.Value.x + T.BobRot.x,
+		T.Lag.Value.y + T.Lift.Value.x + T.MoveRot.Value.y + T.BobRot.y,
+		T.Lag.Value.z + T.Tilt + T.MoveRot.Value.z + T.BobRot.z);
 	Fmatrix Rotation = Fmatrix().mul_43(Fmatrix().mul_43(CamToModel, CamRotation), ModelToCam);
 	Fvector Rotated;
 	Rotation.transform_dir(Rotated, Pivot);
@@ -3219,7 +3348,12 @@ void player_hud::UpdateMovementLayers(bool reload_anims)
 
 	u32 state = pActor->GetMovementState(ACTOR_DEFS::EMovementStates::eReal);
 
-	if (pActor->AnyMove())
+	// При замене анимаций слои ходьбы и бега не проигрываются
+	const attachable_hud_item* Main = m_attached_items[0];
+	const bool Replaced = Main != nullptr && !Main->m_model_combined && Main->TurnPivotParams.Move && Main->TurnPivotParams.MoveReplaceAnim
+		&& (state & ACTOR_DEFS::EMoveCommand::mcSprint) == 0;
+
+	if (pActor->AnyMove() && !Replaced)
 	{
 		if (m_movement_layers[EMovementLayers::eAimWalk] != nullptr && pWeapon != nullptr && pWeapon->IsZoomed())
 		{

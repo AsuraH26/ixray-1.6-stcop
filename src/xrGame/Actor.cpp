@@ -4612,3 +4612,11 @@ void CActor::ReturnInputAfterController()
 		Level().unblock_action(Action);
 	}
 }
+
+void CActor::GetBobbingPhase(float& Phase, float& Frequency, float& Weight) const
+{
+	if (pCamBobbing != nullptr)
+	{
+		pCamBobbing->GetPhase(Phase, Frequency, Weight);
+	}
+}

@@ -385,6 +385,9 @@ private:
 	void UpdateCameraIdleAnimation();
 	void OnCameraIdleReleased() { m_pCameraIdle = nullptr; }
 	void OnCameraBobbingReleased() { pCamBobbing = nullptr; }
+public:
+	// Для инерции оружия при ходьбе; без качания камеры значения не меняются
+	void GetBobbingPhase(float& Phase, float& Frequency, float& Weight) const;
 
  public:
 	bool					m_bAllowDeathRemove;

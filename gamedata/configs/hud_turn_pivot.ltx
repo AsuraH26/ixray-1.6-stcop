@@ -16,3 +16,31 @@ turn_pivot_lift_fall    = 1.0
 turn_tilt               = 0.0
 turn_tilt_max           = 8.0
 turn_pivot_wrist_twist  = 0.5
+
+; ---- Инерция ходьбы и бега (спринт не затрагивается) ----
+move_inertia              = true    ; false - выключить
+move_inertia_replace_anim = true    ; true - без анимаций ходьбы и бега
+move_inertia_walk         = 0.6     ; сила при ходьбе
+move_inertia_run          = 1.0     ; сила при беге
+move_inertia_crouch       = 0.6     ; множитель в приседе
+move_inertia_aim          = 0.2     ; множитель в прицеле
+; старт, остановка, стрейф
+move_inertia_time         = 0.09    ; больше = тяжелее
+move_inertia_damping      = 0.6     ; меньше 1 = перелет и доводка
+move_inertia_rot_time     = 0.13    ; наклоны запаздывают за положением
+move_inertia_rot_damping  = 0.5
+move_inertia_pos          = 0.004   ; отставание, м на 1 м/с
+move_inertia_pitch        = 0.1     ; кивок, градусы на 1 м/с
+move_inertia_roll         = 1.8     ; крен при стрейфе, градусы на 1 м/с
+move_inertia_max          = 0.04    ; предел отставания, м
+move_run_lower            = 0.008   ; опускание на бегу, м
+move_run_pitch            = -2.0    ; наклон на бегу, градусы
+; шаги (в такт качанию камеры)
+move_bob_side             = 0.005   ; м
+move_bob_up               = 0.007   ; м
+move_bob_yaw              = 0.4     ; градусы
+move_bob_pitch            = 0.6     ; градусы
+move_bob_roll             = 1.5     ; градусы
+move_bob_uneven           = 0.12    ; разница левого и правого шага
+move_bob_delay            = 0.05    ; отставание оружия от камеры, с
+move_bob_rot_delay        = 0.06    ; еще отставание наклонов, с

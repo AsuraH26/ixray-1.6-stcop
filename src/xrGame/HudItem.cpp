@@ -1,6 +1,7 @@
 #include "StdAfx.h"
 #include "script_game_object.h"
 #include "HudItem.h"
+#include "player_hud.h"
 #include "physic_item.h"
 #include "Actor.h"
 #include "ActorEffector.h"
@@ -873,6 +874,13 @@ bool CHudItem::TryPlayAnimIdle()
 			}
 			else if (state & ACTOR_DEFS::EMoveCommand::mcAnyMove)
 			{
+				// Ходьбу и бег вместо анимации двигает инерция
+				if (const attachable_hud_item* Data = HudItemData(); Data != nullptr && !Data->m_model_combined
+					&& Data->TurnPivotParams.Move && Data->TurnPivotParams.MoveReplaceAnim)
+				{
+					return false;
+				}
+
 				if (state & ACTOR_DEFS::EMoveCommand::mcCrouch && (HudAnimationExist("anm_idle_moving_crouch_slow") || HudAnimationExist("anm_idle_moving_crouch")))
 				{
 					if (state & ACTOR_DEFS::EMoveCommand::mcAccel && HudAnimationExist("anm_idle_moving_crouch_slow"))

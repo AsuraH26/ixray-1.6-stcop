@@ -95,6 +95,7 @@ bool CEffectorBobbing::ProcessCam(SCamEffectorInfo& info)
         float A = 0.0f, ST = 0.0f;
 
         SelectBobbingParams(m_bZoomMode, is_limping, fOldPhase, fOldFreq, fOldAmp, dwMState, fTime, A, ST);
+        fStepPhase = ST;
 
         float _sinA = std::abs(std::sin(ST) * A) * fReminderFactor * g_bobbing_factor;
         float _cosA = std::cos(ST) * A * fReminderFactor * g_bobbing_factor;

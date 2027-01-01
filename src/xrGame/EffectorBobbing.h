@@ -17,6 +17,7 @@ class CEffectorBobbing final : public CEffectorCam
 	float fOldPhase = 0.0f;
 	float fOldFreq = 0.0f;
 	float fOldAmp = 0.0f;
+	float fStepPhase = 0.0f;
 
 	struct EffectorType
 	{
@@ -43,4 +44,12 @@ public:
 	void SelectBobbingParams(bool zoom_mode, bool is_limping, float& old_phase, float& old_freq, float& old_amp, u32 mstate, float time, float& amp, float& st);
 	virtual bool ProcessCam(SCamEffectorInfo& info) override;
 	void SetState(u32 st, bool limping, bool ZoomMode);
+
+	// Фаза, частота (рад/с) и сила текущего качания камеры
+	void GetPhase(float& Phase, float& Frequency, float& Weight) const
+	{
+		Phase = fStepPhase;
+		Frequency = fOldFreq;
+		Weight = fReminderFactor;
+	}
 };

@@ -242,6 +242,18 @@ struct SHudTurnPivot
 	SHudVectorSpring Lift;
 	float Tilt = 0.f;
 	float TiltVelocity = 0.f;
+
+	// Инерция ходьбы и бега
+	SHudVectorSpring MovePos;
+	SHudVectorSpring MoveRot;
+	Fvector MoveFast = {};
+	Fvector MoveSlow = {};
+	float MoveWeight = 0.f;
+	float StepWeight = 0.f;
+	float RunWeight = 0.f;
+	Fvector BobPos = {};
+	Fvector BobRot = {};
+	bool MoveStarted = false;
 };
 
 struct SHudTurnPivotParams
@@ -262,6 +274,34 @@ struct SHudTurnPivotParams
 	u16 Bone = u16(-1);
 	// Какую часть скручивания кисти берет на себя предплечье (0..1)
 	float WristTwist = 0.5f;
+
+	// Инерция ходьбы и бега
+	bool Move = false;
+	bool MoveReplaceAnim = false;
+	float MoveWalk = 0.6f;
+	float MoveRun = 1.f;
+	float MoveCrouch = 0.6f;
+	float MoveAim = 0.2f;
+	float MoveInertia = 0.09f;
+	float MoveDamping = 0.6f;
+	float MovePos = 0.004f;
+	float MovePitch = 1.2f;
+	float MoveRoll = 1.8f;
+	float MoveMax = 0.04f;
+	float BobSide = 0.005f;
+	float BobUp = 0.007f;
+	float BobYaw = 0.4f;
+	float BobPitch = 0.6f;
+	float BobRoll = 1.5f;
+	float BobUneven = 0.12f;
+	// Отставание от качания камеры (с): положение и, дополнительно, наклоны
+	float BobDelay = 0.05f;
+	float BobRotDelay = 0.06f;
+	// Своя пружина для наклонов на старте, остановке и стрейфе
+	float MoveRotInertia = 0.13f;
+	float MoveRotDamping = 0.5f;
+	float RunLower = 0.008f;
+	float RunPitch = -3.f;
 
 	void Load(const shared_str& Section, IKinematics* Model);
 };
@@ -770,6 +810,7 @@ private:
 	void			update_inertion		(Fmatrix& trans);
 	void			ApplyTurnPivot		(const Fmatrix& CamTrans);
 	void			UpdateTurnPivot		(const attachable_hud_item* Item, const CActor* Actor);
+	void			UpdateMoveInertia	(const attachable_hud_item* Item, const CActor* Actor, const Fmatrix& CamTrans);
 	const Fvector&	attach_rot			() const;
 	const Fvector&	attach_pos			() const;
 
